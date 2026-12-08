@@ -7,22 +7,28 @@ using System.Windows.Automation;
 
 namespace TalkPasswordFill;
 
+// One instance is used by one scan at a time.
 internal sealed class KakaoAutofill(PasswordVault vault)
 {
-    private readonly Dictionary<(int Id, DateTime Started), bool> signatureResults = new();
+    private readonly Dictionary<(int Id, DateTime Started), bool> trustedProcesses = new();
+    // UI Automation is slow on large windows, so each fallback window is re-checked only after a pause.
+    private readonly Dictionary<nint, long> nextAutomationCheck = new();
     private FieldIdentity? filled;
     private int lastRetry;
 
-    internal string Scan(int retry, bool manual, CancellationToken cancellation)
+    internal FillStatus Scan(int retry, bool manual, CancellationToken cancellation)
     {
         if (lastRetry != retry)
         {
             lastRetry = retry;
             filled = null;
+            nextAutomationCheck.Clear();
         }
 
         var found = new List<LoginField>();
+        var fallback = new List<(nint Window, int Pid, DateTime Started)>();
         var running = new HashSet<(int Id, DateTime Started)>();
+        var windows = new HashSet<nint>();
         bool sawUnverifiedApp = false;
         bool sawVerifiedApp = false;
         foreach (Process process in Process.GetProcessesByName("KakaoTalk"))
@@ -31,15 +37,16 @@ internal sealed class KakaoAutofill(PasswordVault vault)
             {
                 try
                 {
-                    var processKey = (process.Id, process.StartTime);
-                    running.Add(processKey);
-                    if (!signatureResults.TryGetValue(processKey, out bool trusted))
+                    int pid = process.Id;
+                    DateTime started = process.StartTime;
+                    running.Add((pid, started));
+                    if (!trustedProcesses.TryGetValue((pid, started), out bool trusted))
                     {
-                        string? executable = process.MainModule?.FileName;
+                        string? executable = Native.ProcessPath(pid);
                         trusted = executable != null &&
                             string.Equals(Path.GetFileName(executable), "KakaoTalk.exe", StringComparison.OrdinalIgnoreCase) &&
                             Publisher.IsKakao(executable);
-                        signatureResults[processKey] = trusted;
+                        trustedProcesses[(pid, started)] = trusted;
                     }
                     if (!trusted)
                     {
@@ -48,10 +55,11 @@ internal sealed class KakaoAutofill(PasswordVault vault)
                     }
 
                     sawVerifiedApp = true;
-                    foreach (nint window in Native.VisibleWindows(process.Id))
+                    foreach (nint window in Native.VisibleWindows(pid))
                     {
-                        LoginField? login = FindLoginField(window, process.Id, process.StartTime);
-                        if (login is not null) found.Add(login);
+                        windows.Add(window);
+                        if (MatchNative(window, pid, started, out bool needsAutomation) is { } login) found.Add(login);
+                        else if (needsAutomation) fallback.Add((window, pid, started));
                     }
                 }
                 catch (Exception error) when (error is Win32Exception or InvalidOperationException)
@@ -61,30 +69,42 @@ internal sealed class KakaoAutofill(PasswordVault vault)
             }
         }
 
-        foreach (var key in signatureResults.Keys.Where(key => !running.Contains(key)).ToArray())
+        foreach (var key in trustedProcesses.Keys.Where(key => !running.Contains(key)).ToArray()) trustedProcesses.Remove(key);
+        foreach (nint window in nextAutomationCheck.Keys.Where(window => !windows.Contains(window)).ToArray()) nextAutomationCheck.Remove(window);
+
+        if (found.Count == 0)
         {
-            signatureResults.Remove(key);
+            long now = Environment.TickCount64;
+            foreach (var (window, pid, started) in fallback)
+            {
+                if (cancellation.IsCancellationRequested) break;
+                if (!manual && nextAutomationCheck.TryGetValue(window, out long next) && now < next) continue;
+                LoginField? login = MatchAutomation(window, pid, started, out bool namedLogin);
+                nextAutomationCheck[window] = now + (namedLogin ? 1000 : 5000);
+                if (login is not null) found.Add(login);
+            }
         }
+
         if (found.Count == 0)
         {
             filled = null;
-            if (sawVerifiedApp) return "KakaoTalk is open. Waiting for a supported login window.";
-            return sawUnverifiedApp ? "Windows could not verify KakaoTalk’s Kakao Corp. signature." : "Start KakaoTalk to check autofill.";
+            if (sawVerifiedApp) return FillStatus.WaitingForLogin;
+            return sawUnverifiedApp ? FillStatus.Untrusted : FillStatus.WaitingForApp;
         }
-        if (found.Count != 1) return "More than one KakaoTalk login field is open. Close extra login windows.";
+        if (found.Count != 1) return FillStatus.MultipleLogins;
 
         LoginField candidate = found[0];
-        if (filled == candidate.Identity) return "Password filled for this login window. Click Log In in KakaoTalk.";
-        if (CheckReadiness(candidate, manual, cancellation) is string unavailable) return unavailable;
+        if (filled == candidate.Identity) return FillStatus.AlreadyFilled;
+        if (CheckReadiness(candidate, manual, cancellation) is { } unavailable) return unavailable;
 
         char[] password = vault.Read();
         try
         {
-            if (CheckReadiness(candidate, manual, cancellation) is string changed) return changed;
-            if (!candidate.Set(password)) return "KakaoTalk did not accept autofill on this login field.";
+            if (CheckReadiness(candidate, manual, cancellation) is { } changed) return changed;
+            if (!candidate.Set(password)) return FillStatus.Rejected;
 
             filled = candidate.Identity;
-            return "Password filled. Click Log In in KakaoTalk.";
+            return FillStatus.Filled;
         }
         finally
         {
@@ -92,22 +112,24 @@ internal sealed class KakaoAutofill(PasswordVault vault)
         }
     }
 
-    private static string? CheckReadiness(LoginField candidate, bool manual, CancellationToken cancellation)
+    private static FillStatus? CheckReadiness(LoginField candidate, bool manual, CancellationToken cancellation)
     {
-        if (cancellation.IsCancellationRequested) return "Autofill stopped.";
-        if (!candidate.IsCurrent()) return "KakaoTalk’s password field changed.";
+        if (cancellation.IsCancellationRequested || !candidate.IsCurrent()) return FillStatus.WaitingForLogin;
         int? length = candidate.NativeHandle == 0 ? null : Native.TextLength(candidate.NativeHandle);
-        if (length > 0) return "The KakaoTalk password field already contains text.";
+        if (length > 0) return FillStatus.HasText;
         if (length is null && (!manual || candidate.Automation is null))
         {
-            return candidate.Automation is null
-                ? "Windows could not verify that the KakaoTalk password field is empty."
-                : "Windows hides the field length. Clear the KakaoTalk field and choose Fill now.";
+            return candidate.Automation is null ? FillStatus.WindowUnavailable : FillStatus.ClearFieldFirst;
         }
         return null;
     }
 
-    internal static LoginField? FindLoginField(nint window, int pid, DateTime started)
+    /// <summary>Finds the password field with native or UI Automation checks; used by the regression tests.</summary>
+    internal static LoginField? FindLoginField(nint window, int pid, DateTime started) =>
+        MatchNative(window, pid, started, out bool needsAutomation) ??
+        (needsAutomation ? MatchAutomation(window, pid, started, out _) : null);
+
+    private static (bool Login, bool App) TitleKind(nint window)
     {
         string title = Native.WindowTitle(window).Trim();
         bool namedLogin = IsLoginLabel(title) ||
@@ -115,13 +137,21 @@ internal sealed class KakaoAutofill(PasswordVault vault)
             title.Equals("KakaoTalk - Login", StringComparison.OrdinalIgnoreCase) ||
             title is "카카오톡 로그인" or "카카오톡 - 로그인";
         bool namedApp = title.Equals("KakaoTalk", StringComparison.OrdinalIgnoreCase) || title == "카카오톡";
+        return (namedLogin, namedApp);
+    }
+
+    /// <summary>Cheap Win32-only match. Sets <paramref name="needsAutomation"/> when only UI Automation can decide.</summary>
+    private static LoginField? MatchNative(nint window, int pid, DateTime started, out bool needsAutomation)
+    {
+        needsAutomation = false;
+        var (namedLogin, namedApp) = TitleKind(window);
         if (!namedLogin && !namedApp) return null;
 
-        nint[] edits = Native.ChildWindows(window).Where(field => Native.IsEditable(field, window, pid)).ToArray();
         if (namedApp && FindKakaoLoginEdit(window, pid) is { } loginEdit)
         {
             return new LoginField(new(pid, started, window, loginEdit.ToString()), loginEdit, null, KakaoLoginLayout: true);
         }
+        nint[] edits = Native.ChildWindows(window).Where(field => Native.IsEditable(field, window, pid)).ToArray();
         nint[] passwordEdits = edits.Where(Native.IsMasked).Take(2).ToArray();
         if (passwordEdits.Length > 1) return null;
 
@@ -133,16 +163,27 @@ internal sealed class KakaoAutofill(PasswordVault vault)
             return new LoginField(new(pid, started, window, field.ToString()), field, null);
         }
 
+        // The official client's main window is an EVA_Window; its login view always matches above,
+        // so walking its large accessibility tree would only cost time.
+        needsAutomation = namedLogin || Native.WindowClass(window) != "EVA_Window";
+        return null;
+    }
+
+    private static LoginField? MatchAutomation(nint window, int pid, DateTime started, out bool namedLogin)
+    {
+        namedLogin = TitleKind(window).Login;
         try
         {
             AutomationElement root = AutomationElement.FromHandle(window);
-            bool hasLoginButton = namedLogin || HasLoginButton(root, pid);
-            if (!hasLoginButton) return null;
+            if (!namedLogin && !HasLoginButton(root, pid)) return null;
+            nint[] passwordEdits = Native.ChildWindows(window)
+                .Where(field => Native.IsEditable(field, window, pid) && Native.IsMasked(field)).Take(2).ToArray();
             if (passwordEdits.Length == 1)
             {
                 nint field = passwordEdits[0];
                 return new LoginField(new(pid, started, window, field.ToString()), field, null);
             }
+            if (passwordEdits.Length > 1) return null;
 
             var conditions = new AndCondition(
                 new PropertyCondition(AutomationElement.IsPasswordProperty, true),
@@ -227,7 +268,13 @@ internal sealed class KakaoAutofill(PasswordVault vault)
             int expectedLength = password.Length - 1;
             if (Automation is null)
             {
-                return Native.SetText(NativeHandle, password) && Native.TextLength(NativeHandle) == expectedLength;
+                if (!Native.SetText(NativeHandle, password) || Native.TextLength(NativeHandle) != expectedLength) return false;
+                // The official client keeps the edit hidden behind a painted placeholder until the field is
+                // clicked, so a filled password looked missing. Click the field the way a person would.
+                if (!Native.IsVisible(NativeHandle) && Native.Reveal(NativeHandle) &&
+                    Native.TextLength(NativeHandle) == 0 && !Native.SetText(NativeHandle, password)) return false;
+                Native.MoveCaretToEnd(NativeHandle, expectedLength);
+                return Native.TextLength(NativeHandle) == expectedLength;
             }
 
             try
@@ -254,9 +301,18 @@ internal static class Native
     private const uint GetPasswordChar = 0x00D2;
     private const uint GetTextLength = 0x000E;
     private const uint SetTextMessage = 0x000C;
+    private const uint SetSelection = 0x00B1;
+    private const uint MouseMove = 0x0200;
+    private const uint LeftButtonDown = 0x0201;
+    private const uint LeftButtonUp = 0x0202;
+    private const nint LeftButton = 0x0001;
     private const uint AbortIfHung = 0x0002;
     private const uint ErrorOnExit = 0x0020;
     private const uint RootAncestor = 2;
+    private const uint SkipInvisible = 0x0001;
+    private const uint SkipDisabled = 0x0002;
+    private const uint SkipTransparent = 0x0004;
+    private const uint QueryLimitedInformation = 0x1000;
 
     internal static List<nint> VisibleWindows(int pid)
     {
@@ -296,6 +352,25 @@ internal static class Native
 
     internal static bool IsVisible(nint window) => IsWindowVisible(window);
 
+    internal static int WindowProcess(nint window) => GetWindowThreadProcessId(window, out int owner) != 0 ? owner : 0;
+
+    /// <summary>The full executable path of a process, or null when Windows will not say.</summary>
+    internal static string? ProcessPath(int pid)
+    {
+        nint process = OpenProcess(QueryLimitedInformation, false, pid);
+        if (process == 0) return null;
+        try
+        {
+            var buffer = new StringBuilder(1024);
+            int length = buffer.Capacity;
+            return QueryFullProcessImageName(process, 0, buffer, ref length) ? buffer.ToString(0, length) : null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
     internal static bool IsEditable(nint field, nint parent, int pid, bool includeHidden = false)
     {
         if (!OwnsWindow(field, pid) || GetAncestor(field, RootAncestor) != parent ||
@@ -323,9 +398,54 @@ internal static class Native
         }
     }
 
+    internal static void MoveCaretToEnd(nint field, int length) =>
+        SendMessageTimeout(field, SetSelection, length, length, AbortIfHung | ErrorOnExit, 250, out _);
+
+    /// <summary>
+    /// Posts a click at the center of a hidden edit to the visible control under it, so the app shows
+    /// and focuses the edit itself. The real pointer does not move. Returns whether the edit became visible.
+    /// </summary>
+    internal static bool Reveal(nint field)
+    {
+        nint parent = GetParent(field);
+        if (parent == 0 || !GetWindowRect(field, out Rect rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) return false;
+        var screen = new Point((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+        var point = screen;
+        if (!ScreenToClient(parent, ref point)) return false;
+        nint target = ChildWindowFromPointEx(parent, point, SkipInvisible | SkipDisabled | SkipTransparent);
+        if (target == 0) target = parent;
+        if (target != parent)
+        {
+            point = screen;
+            if (!ScreenToClient(target, ref point)) return false;
+        }
+        nint position = (nint)(((point.Y & 0xFFFF) << 16) | (point.X & 0xFFFF));
+        PostMessage(target, MouseMove, 0, position);
+        PostMessage(target, LeftButtonDown, LeftButton, position);
+        PostMessage(target, LeftButtonUp, 0, position);
+        for (int wait = 0; wait < 30; wait++)
+        {
+            if (IsWindowVisible(field)) return true;
+            Thread.Sleep(10);
+        }
+        return IsWindowVisible(field);
+    }
+
     private static bool OwnsWindow(nint window, int pid) => GetWindowThreadProcessId(window, out int owner) != 0 && owner == pid;
 
     private delegate bool WindowCallback(nint window, nint parameter);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        internal int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point(int x, int y)
+    {
+        internal int X = x, Y = y;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool EnumWindows(WindowCallback callback, nint parameter);
@@ -360,6 +480,30 @@ internal static class Native
     [DllImport("user32.dll")]
     private static extern nint GetAncestor(nint window, uint flags);
 
+    [DllImport("user32.dll")]
+    private static extern nint GetParent(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint window, out Rect rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool ScreenToClient(nint window, ref Point point);
+
+    [DllImport("user32.dll")]
+    private static extern nint ChildWindowFromPointEx(nint parent, Point point, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
+
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     private static extern nint SendMessageTimeout(nint window, uint message, nint wParam, nint lParam, uint flags, uint timeout, out nint result);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint OpenProcess(uint access, bool inherit, int processId);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(nint process, uint flags, StringBuilder name, ref int size);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(nint handle);
 }

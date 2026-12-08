@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
@@ -8,8 +9,31 @@ namespace TalkPasswordFill;
 internal static class Publisher
 {
     private static readonly Guid Authenticode = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+    private static readonly Dictionary<(string Path, long Length, DateTime Written), bool> verified = new();
 
+    /// <summary>
+    /// Whether the file carries a valid Kakao Corp. Authenticode signature. Hashing the whole client takes
+    /// a noticeable moment, so the answer is kept for the same file until it changes on disk.
+    /// </summary>
     internal static bool IsKakao(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists) return false;
+        var key = (file.FullName.ToUpperInvariant(), file.Length, file.LastWriteTimeUtc);
+        lock (verified)
+        {
+            if (verified.TryGetValue(key, out bool known)) return known;
+        }
+        bool result = Verify(path);
+        lock (verified)
+        {
+            if (verified.Count > 16) verified.Clear();
+            verified[key] = result;
+        }
+        return result;
+    }
+
+    private static bool Verify(string path)
     {
         nint pathHandle = Marshal.StringToCoTaskMemUni(path);
         nint fileHandle = 0;

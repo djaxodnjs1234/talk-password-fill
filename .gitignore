@@ -11,3 +11,5 @@ __pycache__/
 *.keychain
 *.keychain-db
 .env
+tests/windows/bin/
+tests/windows/obj/

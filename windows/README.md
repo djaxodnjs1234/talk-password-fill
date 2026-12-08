@@ -1,21 +1,37 @@
-# Windows preview
+# Windows
 
-Target platform: Windows 11 x64. Quit any older copy of the helper, extract the entire ZIP to a permanent folder, and run `TalkPasswordFill.exe`. To keep an existing saved password, leave the password box blank and click **Save settings**. Select **Launch at Windows sign-in** to start the helper automatically.
+C# notification-area app for Windows 10 and 11 x64. It ships as one self-contained `TalkPasswordFill.exe`.
 
-Launching the executable directly opens settings. When KakaoTalk displays a supported login window, the helper fills a password field it can confirm is empty. If the helper asks you to clear the password field, do so and click **Fill now** in settings. Click **Log In** yourself after checking the field.
+## Use
 
-## Verify on Windows
+1. Open `TalkPasswordFill.exe`. Enter the KakaoTalk password and click **Save**. The window closes and the app stays in the notification area.
+2. Open KakaoTalk. When the login window appears, the password is filled into its empty password field. Click **Log In** yourself.
+3. Click the tray icon to open settings again. Right-click it for **Fill now**, **Pause**, **Delete saved password**, and **Quit**.
 
-1. Restart Windows and sign in. Open KakaoTalk if needed. Confirm the helper starts and fills its first login window.
-2. Sign into KakaoTalk, log out, and confirm that the new login window fills again.
-3. Confirm the helper leaves existing text alone and pauses from the tray menu.
+With **Launch at Windows sign-in** selected, Save copies the app to `%LOCALAPPDATA%\Programs\Talk Password Fill` and starts it from there at sign-in. Opening a newer version replaces a running older one.
 
-Automated checks on Windows verified startup, reopening settings, and filling the first login window of official KakaoTalk with a test password. KakaoTalk may display the masked characters only after you click the password field. Validation on a Windows 11 PC after reboot and after signing out of a KakaoTalk account is pending.
+The app reacts to KakaoTalk windows as they appear, through WinEvent hooks, and checks once a second as a fallback. The official client hides its password edit behind a painted placeholder. After filling it, the app posts a click on the field so the masked characters show, without moving the pointer.
 
-The executable is unsigned and may show a SmartScreen prompt. The password is encrypted at rest with per-user DPAPI.
+The password is encrypted at rest with per-user DPAPI. The app is unsigned and may show a SmartScreen prompt.
 
-Build with the .NET 10 SDK from the repository root.
+## Build
+
+With the .NET 10 SDK, from the repository root:
 
 ```powershell
-dotnet publish windows/TalkPasswordFill.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o dist/windows-x64
+dotnet publish windows/TalkPasswordFill.csproj -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=none -o dist/windows
 ```
+
+The icon is `Assets/AppIcon.ico`. `Assets/Logo.png` is the logo in the settings window.
+
+## Checks
+
+[`.github/workflows/windows.yml`](../.github/workflows/windows.yml) runs `tests/windows` on a Windows runner:
+
+- Login-field matching, and the hidden-edit reveal, against fixture windows.
+- Screenshots of the settings window in English and Korean.
+- Launch, background start, and reopening the running copy.
+- Save closes the window, stores the password, installs the app, and enables sign-in start.
+- Fill delay on the official KakaoTalk login window with a dummy password, cold and warm.
