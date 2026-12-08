@@ -4,14 +4,17 @@ A desktop utility for macOS and Windows that fills the password field in the off
 
 <p>
   <a href="https://github.com/djaxodnjs1234/talk-password-fill/releases/download/v0.1.1-preview/TalkPasswordFill-macOS-v0.1.1-Preview.zip"><img src="docs/macos-download.png" width="184" alt="Download macOS preview"></a>
-  <a href="https://github.com/djaxodnjs1234/talk-password-fill/releases/download/v0.2.1-preview/TalkPasswordFill-Windows-x64-v0.2.1-Preview.zip"><img src="docs/windows-download.png" width="184" alt="Download Windows x64 preview"></a>
+  <a href="https://github.com/djaxodnjs1234/talk-password-fill/releases/download/v0.3.0-preview/TalkPasswordFill.exe"><img src="docs/windows-download.png" width="184" alt="Download Windows x64 preview"></a>
 </p>
 
 ## What it looks like
 
-<img src="docs/macos-setup.png" width="380" alt="Native Talk Password Fill setup dialog on macOS, with a blank password field, Cancel, and Save">
+<p>
+  <img src="docs/macos-setup.png" width="363" alt="Native Talk Password Fill setup dialog on macOS, with a blank password field, Cancel, and Save">
+  <img src="docs/windows-settings.png" width="358" alt="Talk Password Fill settings on Windows, with the key logo, a blank password box, Launch at Windows sign-in, and Save">
+</p>
 
-*The actual macOS setup dialog before a password is entered.*
+*The actual setup windows on macOS and Windows before a password is entered.*
 
 ## Quick start
 
@@ -25,13 +28,17 @@ The preview is ad hoc signed. macOS may show a first-launch prompt. [Apple app-o
 
 If autofill stops after an update and **Talk Password Fill** is already enabled in Accessibility, remove the old entry and add the current app from **Applications** using **+**.
 
-### Windows 11 x64
+### Windows 10 or 11 x64
 
-1. If upgrading, quit the old helper from the notification area. Use **Extract All** and keep the extracted files together in a permanent folder.
-2. Open **TalkPasswordFill.exe** and click **Save settings** with **Launch at Windows sign-in** selected. Leave the password box blank if a saved password already exists.
-3. Open the KakaoTalk login window. The helper shows its status in settings. When prompted, clear KakaoTalk’s password field and click **Fill now** in the helper. Click **Log In** in KakaoTalk when ready.
+1. Open the downloaded **TalkPasswordFill.exe**. If SmartScreen appears, choose **More info → Run anyway**.
+2. Enter your KakaoTalk password and click **Save**. The window closes and the helper stays in the notification area. Keep **Launch at Windows sign-in** selected to start it automatically.
+3. Open KakaoTalk. The password fills as soon as the login window appears. Click **Log In** yourself.
 
-The Windows preview is unsigned. Live validation of autofill after Windows sign-in and after KakaoTalk logout is pending. [Windows verification checklist](windows/README.md)
+Click the tray icon to change the password. Right-click it to fill now, pause, delete the saved password, or quit.
+
+To upgrade, open the new **TalkPasswordFill.exe** and click **Save**. The running older copy quits and the saved password stays. After upgrading from 0.2.1, you can delete the old extracted folder.
+
+The Windows preview is unsigned. Live validation of autofill after Windows sign-in and after KakaoTalk logout is pending. [Windows details and checks](windows/README.md)
 
 ## Security and privacy
 
@@ -45,7 +52,7 @@ The Windows preview is unsigned. Live validation of autofill after Windows sign-
 | --- | --- |
 | [`macos/`](macos/) | Swift menu bar app, bundle resources, and build script |
 | [`windows/`](windows/) | C# tray app, project file, and on-device test steps |
-| [`docs/`](docs/) | Download artwork and a native macOS screenshot |
+| [`docs/`](docs/) | Download artwork and screenshots of the macOS and Windows setup windows |
 
 ## License
 
