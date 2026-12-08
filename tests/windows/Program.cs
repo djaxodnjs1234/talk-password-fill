@@ -153,11 +153,16 @@ internal static partial class WindowsSmoke
             {
                 Array.Clear(stored);
             }
-            using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            // Sign-in start is registered after the window closes, once the app has been copied.
+            string expected = $"\"{installed}\" --background";
+            string? command = null;
+            WaitFor(() =>
             {
-                string? command = run?.GetValue("TalkPasswordFill") as string;
-                Require(command == $"\"{installed}\" --background", $"Unexpected sign-in command: {command}");
-            }
+                using var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+                command = run?.GetValue("TalkPasswordFill") as string;
+                return command == expected ? 1 : 0;
+            }, 20000, "Sign-in start was not registered.");
+            Console.WriteLine($"Sign-in start registered {clock.ElapsedMilliseconds} ms after Save.");
             Require(File.Exists(installed), "The app was not copied to the per-user programs folder.");
 
             // Opening the app again shows the running copy's settings, now in the saved state.
