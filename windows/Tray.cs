@@ -105,6 +105,7 @@ internal sealed class Tray : ApplicationContext
         }
         if (settings.WindowState == FormWindowState.Minimized) settings.WindowState = FormWindowState.Normal;
         settings.Activate();
+        settings.Password.Focus();
     }
 
     /// <summary>Called for KakaoTalk window events, a save, Fill now, or Resume.</summary>
